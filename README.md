@@ -4,7 +4,7 @@ Author: Accelerynt
 
 For any technical questions, please contact [info@accelerynt.com](mailto:info@accelerynt.com)
 
-This playbook is intended to be run from a Microsoft Sentinel incident. It will create a PagerDuty event containing the incident title, description, severity, status, related entity information, and a link back to the incident. IP entities are enriched with country information from [ip-api.com](https://ip-api.com).
+This playbook is intended to be run from a Microsoft Sentinel incident. It will create a PagerDuty event containing the incident title, description, severity, status, related entity information, and a link back to the incident.
 
 ![PagerDuty_Demo](Images/PagerDuty_Demo.png)
 
@@ -58,7 +58,6 @@ Finally, select the Microsoft Sentinel option under the Integrations section, th
 
 You will be redirected to the service you have created. Under the Integrations tab view, you will find your integration key. Copy this value, as it will be stored in Azure Key Vault.
 
-![PagerDuty_Create_Integration_Key_5](Images/PagerDuty_Create_Integration_Key_5.png)
 
 #### Create an Azure Key Vault Secret
 
@@ -85,7 +84,7 @@ Choose a name for the secret, such as "**pagerduty-integration-key**", and enter
 This single deployment creates the Microsoft Sentinel and Key Vault API connections, the Logic App, and the required role assignment. Both API connections authenticate with the Logic App's managed identity, so no connections need to be authorized after deployment.
 
 [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAccelerynt-Security%2FAS-PagerDuty-Integration%2Fmain%2Fazuredeploy.json)
-[![Deploy to Azure Gov](https://aka.ms/deploytoazuregovbutton)](https://portal.azure.us/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAccelerynt-Security%2FAS-PagerDuty-Integration%2Fmain%2Fazuredeploy.json)
+[![Deploy to Azure Gov](https://aka.ms/deploytoazuregovernbutton)](https://portal.azure.us/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2FAccelerynt-Security%2FAS-PagerDuty-Integration%2Fmain%2Fazuredeploy.json)
 
 Click the "**Deploy to Azure**" button and it will bring you to the custom deployment template.
 
