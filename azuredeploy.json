@@ -2,198 +2,241 @@
     "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
     "contentVersion": "1.0.0.0",
     "metadata": {
-        "comments": "This playbook is intended to be run from an Microsoft Sentinel Incident. It will generate a PagerDuty Incident with the Microsoft Sentinel Incident information.",
-        "author": "Accelerynt"
+        "title": "AS-PagerDuty-Integration",
+        "description": "This playbook is intended to be run from a Microsoft Sentinel incident. It will trigger a PagerDuty event containing the incident title, description, severity, status, and related entity information. This single template deploys the Microsoft Sentinel and Key Vault API connections, the Logic App, and the required Key Vault role assignment.",
+        "prerequisites": [
+            "1. A PagerDuty service with an Events API V2 integration",
+            "2. A Key Vault in the same subscription using the Azure RBAC permission model, with a secret containing the PagerDuty integration key"
+        ],
+        "postDeployment": [
+            "1. Allow up to 10 minutes for the Key Vault role assignment to propagate",
+            "2. Enable the Logic App (deployed in Disabled state)",
+            "3. Attach the playbook to a Microsoft Sentinel automation rule"
+        ],
+        "lastUpdateTime": "2026-11-23T00:00:00.000Z",
+        "support": {
+            "tier": "partner"
+        },
+        "author": {
+            "name": "Accelerynt"
+        }
     },
     "parameters": {
         "PlaybookName": {
+            "type": "string",
             "defaultValue": "AS-PagerDuty-Integration",
-            "type": "String"
+            "metadata": {
+                "description": "Name of the Logic App"
+            }
         },
-        "IntegrationKey": {
-            "type": "SecureString"
+        "KeyVaultName": {
+            "type": "string",
+            "metadata": {
+                "description": "Name of the Key Vault containing the PagerDuty integration key"
+            }
+        },
+        "KeyVaultResourceGroup": {
+            "type": "string",
+            "metadata": {
+                "description": "Resource group containing the Key Vault"
+            }
+        },
+        "KeyVaultSecretName": {
+            "type": "string",
+            "defaultValue": "pagerduty-integration-key",
+            "metadata": {
+                "description": "Name of the Key Vault secret containing the PagerDuty Events API V2 integration key"
+            }
         }
     },
     "variables": {
-        "azuresentinel": "[concat('azuresentinel-', parameters('PlaybookName'))]"
+        "sentinelConnectionName": "[concat('azuresentinel-', parameters('PlaybookName'))]",
+        "keyVaultConnectionName": "[concat('keyvault-', parameters('PlaybookName'))]",
+        "keyVaultRoleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+        "kvRoleAssignmentDeploymentName": "[concat('kv-role-', uniqueString(parameters('PlaybookName'), parameters('KeyVaultName'), resourceGroup().id))]"
     },
     "resources": [
         {
             "type": "Microsoft.Web/connections",
             "apiVersion": "2016-06-01",
-            "name": "[variables('azuresentinel')]",
+            "name": "[variables('sentinelConnectionName')]",
             "location": "[resourceGroup().location]",
+            "kind": "V1",
             "properties": {
-                "displayName": "[parameters('PlaybookName')]",
-                "customParameterValues": {
-                },
+                "displayName": "[variables('sentinelConnectionName')]",
+                "parameterValueType": "Alternative",
                 "api": {
                     "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
                 }
             }
         },
         {
+            "type": "Microsoft.Web/connections",
+            "apiVersion": "2016-06-01",
+            "name": "[variables('keyVaultConnectionName')]",
+            "location": "[resourceGroup().location]",
+            "kind": "V1",
+            "properties": {
+                "displayName": "[variables('keyVaultConnectionName')]",
+                "parameterValueType": "Alternative",
+                "alternativeParameterValues": {
+                    "vaultName": "[parameters('KeyVaultName')]"
+                },
+                "api": {
+                    "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]"
+                }
+            }
+        },
+        {
             "type": "Microsoft.Logic/workflows",
-            "apiVersion": "2017-07-01",
+            "apiVersion": "2019-05-01",
             "name": "[parameters('PlaybookName')]",
             "location": "[resourceGroup().location]",
-            "dependsOn": [
-                "[resourceId('Microsoft.Web/connections', variables('azuresentinel'))]"
-            ],
             "identity": {
                 "type": "SystemAssigned"
             },
+            "dependsOn": [
+                "[resourceId('Microsoft.Web/connections', variables('sentinelConnectionName'))]",
+                "[resourceId('Microsoft.Web/connections', variables('keyVaultConnectionName'))]"
+            ],
             "properties": {
-                "state": "Enabled",
+                "state": "Disabled",
                 "definition": {
                     "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
                     "contentVersion": "1.0.0.0",
                     "parameters": {
                         "$connections": {
-                            "defaultValue": {},
-                            "type": "Object"
+                            "type": "Object",
+                            "defaultValue": {}
                         }
                     },
                     "triggers": {
                         "Microsoft_Sentinel_incident": {
                             "type": "ApiConnectionWebhook",
                             "inputs": {
-                                "body": {
-                                    "callback_url": "@{listCallbackUrl()}"
-                                },
                                 "host": {
                                     "connection": {
                                         "name": "@parameters('$connections')['azuresentinel']['connectionId']"
                                     }
+                                },
+                                "body": {
+                                    "callback_url": "@{listCallbackUrl()}"
                                 },
                                 "path": "/incident-creation"
                             }
                         }
                     },
                     "actions": {
-                        "Condition_-_Check_Event_Severity": {
-                            "actions": {
-                                "Set_EventSeverity_-_critical": {
-                                    "runAfter": {},
-                                    "type": "SetVariable",
-                                    "inputs": {
+                        "Initialize_Variables": {
+                            "type": "InitializeVariable",
+                            "inputs": {
+                                "variables": [
+                                    {
                                         "name": "EventSeverity",
-                                        "value": "critical"
+                                        "type": "string"
+                                    },
+                                    {
+                                        "name": "Entities",
+                                        "type": "string"
                                     }
-                                }
+                                ]
+                            },
+                            "runAfter": {}
+                        },
+                        "Get_secret": {
+                            "type": "ApiConnection",
+                            "inputs": {
+                                "host": {
+                                    "connection": {
+                                        "name": "@parameters('$connections')['keyvault']['connectionId']"
+                                    }
+                                },
+                                "method": "get",
+                                "path": "[concat('/secrets/@{encodeURIComponent(''', parameters('KeyVaultSecretName'), ''')}/value')]"
                             },
                             "runAfter": {
-                                "Condition_-_Check_For_Entities": [
+                                "Initialize_Variables": [
                                     "Succeeded"
                                 ]
                             },
-                            "else": {
-                                "actions": {
-                                    "Condition_-_Set_Event_Severity": {
-                                        "actions": {
-                                            "Set_EventSeverity_-_Warning": {
-                                                "runAfter": {},
-                                                "type": "SetVariable",
-                                                "inputs": {
-                                                    "name": "EventSeverity",
-                                                    "value": "warning"
-                                                }
-                                            }
-                                        },
-                                        "runAfter": {},
-                                        "else": {
-                                            "actions": {
-                                                "Set_EventSeverity_-_Info": {
-                                                    "runAfter": {},
-                                                    "type": "SetVariable",
-                                                    "inputs": {
-                                                        "name": "EventSeverity",
-                                                        "value": "info"
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        "expression": {
-                                            "or": [
-                                                {
-                                                    "equals": [
-                                                        "@triggerBody()?['object']?['properties']?['severity']",
-                                                        "Medium"
-                                                    ]
-                                                },
-                                                {
-                                                    "equals": [
-                                                        "@triggerBody()?['object']?['properties']?['severity']",
-                                                        "Low"
-                                                    ]
-                                                }
-                                            ]
-                                        },
-                                        "type": "If"
-                                    }
+                            "runtimeConfiguration": {
+                                "secureData": {
+                                    "properties": [
+                                        "inputs",
+                                        "outputs"
+                                    ]
                                 }
-                            },
+                            }
+                        },
+                        "Condition_-_Check_For_Entities": {
+                            "type": "If",
                             "expression": {
                                 "and": [
                                     {
                                         "equals": [
-                                            "@triggerBody()?['object']?['properties']?['severity']",
-                                            "High"
+                                            "@length(coalesce(triggerBody()?['object']?['properties']?['relatedEntities'], json('[]')))",
+                                            0
                                         ]
                                     }
                                 ]
                             },
-                            "type": "If"
-                        },
-                        "Condition_-_Check_For_Entities": {
                             "actions": {
                                 "Set_Variable_-_No_Entities": {
-                                    "runAfter": {},
                                     "type": "SetVariable",
                                     "inputs": {
                                         "name": "Entities",
                                         "value": "No Entities"
-                                    }
+                                    },
+                                    "runAfter": {}
                                 }
-                            },
-                            "runAfter": {
-                                "Initialize_Entities": [
-                                    "Succeeded"
-                                ]
                             },
                             "else": {
                                 "actions": {
                                     "For_Each_-_Entities": {
-                                        "foreach": "@triggerBody()?['object']?['properties']?['relatedEntities']",
+                                        "type": "Foreach",
+                                        "foreach": "@coalesce(triggerBody()?['object']?['properties']?['relatedEntities'], json('[]'))",
                                         "actions": {
                                             "Condition_-_Check_if_IP": {
+                                                "type": "If",
+                                                "expression": {
+                                                    "and": [
+                                                        {
+                                                            "equals": [
+                                                                "@items('For_Each_-_Entities')?['kind']",
+                                                                "Ip"
+                                                            ]
+                                                        }
+                                                    ]
+                                                },
                                                 "actions": {
                                                     "Append_IP_Info_to_Entities_String": {
-                                                        "runAfter": {
-                                                            "Parse_JSON_IP_Info": [
-                                                                "Succeeded"
-                                                            ]
-                                                        },
                                                         "type": "AppendToStringVariable",
                                                         "inputs": {
                                                             "name": "Entities",
                                                             "value": "@concat('kind: ', 'ip', '\nvalue: ', items('For_Each_-_Entities')?['properties']?['friendlyName'], '\ncountry: ', body('Parse_JSON_IP_Info')?['country'], '\n\n')"
+                                                        },
+                                                        "runAfter": {
+                                                            "Parse_JSON_IP_Info": [
+                                                                "Succeeded"
+                                                            ]
                                                         }
                                                     },
                                                     "HTTP_-_Get_IP_Info": {
-                                                        "runAfter": {},
                                                         "type": "Http",
                                                         "inputs": {
+                                                            "uri": "http://ip-api.com/json/@{items('For_Each_-_Entities')?['properties']?['friendlyName']}",
                                                             "method": "GET",
-                                                            "uri": "http://ip-api.com/json/@{items('For_Each_-_Entities')?['properties']?['friendlyName']}"
-                                                        }
+                                                            "retryPolicy": {
+                                                                "type": "exponential",
+                                                                "count": 3,
+                                                                "interval": "PT10S",
+                                                                "minimumInterval": "PT10S",
+                                                                "maximumInterval": "PT1M"
+                                                            }
+                                                        },
+                                                        "runAfter": {}
                                                     },
                                                     "Parse_JSON_IP_Info": {
-                                                        "runAfter": {
-                                                            "HTTP_-_Get_IP_Info": [
-                                                                "Succeeded"
-                                                            ]
-                                                        },
                                                         "type": "ParseJson",
                                                         "inputs": {
                                                             "content": "@body('HTTP_-_Get_IP_Info')",
@@ -244,60 +287,122 @@
                                                                 },
                                                                 "type": "object"
                                                             }
+                                                        },
+                                                        "runAfter": {
+                                                            "HTTP_-_Get_IP_Info": [
+                                                                "Succeeded"
+                                                            ]
                                                         }
                                                     }
                                                 },
-                                                "runAfter": {},
                                                 "else": {
                                                     "actions": {
                                                         "Append_Entity_Info_to_Entities_String": {
-                                                            "runAfter": {},
                                                             "type": "AppendToStringVariable",
                                                             "inputs": {
                                                                 "name": "Entities",
                                                                 "value": "@concat('kind: ', items('For_Each_-_Entities')?['kind'], '\nvalue: ', items('For_Each_-_Entities')?['properties']?['friendlyName'], '\n\n')"
-                                                            }
+                                                            },
+                                                            "runAfter": {}
                                                         }
                                                     }
                                                 },
-                                                "expression": {
-                                                    "and": [
-                                                        {
-                                                            "equals": [
-                                                                "@items('For_Each_-_Entities')?['kind']",
-                                                                "Ip"
-                                                            ]
-                                                        }
-                                                    ]
-                                                },
-                                                "type": "If"
+                                                "runAfter": {}
                                             }
                                         },
-                                        "runAfter": {},
-                                        "type": "Foreach"
+                                        "runAfter": {}
                                     }
                                 }
                             },
+                            "runAfter": {
+                                "Get_secret": [
+                                    "Succeeded"
+                                ]
+                            }
+                        },
+                        "Condition_-_Check_Event_Severity": {
+                            "type": "If",
                             "expression": {
                                 "and": [
                                     {
                                         "equals": [
-                                            "@length(triggerBody()?['object']?['properties']?['relatedEntities'])",
-                                            0
+                                            "@triggerBody()?['object']?['properties']?['severity']",
+                                            "High"
                                         ]
                                     }
                                 ]
                             },
-                            "type": "If"
-                        },
-                        "Create_PagerDuty_Event": {
+                            "actions": {
+                                "Set_EventSeverity_-_critical": {
+                                    "type": "SetVariable",
+                                    "inputs": {
+                                        "name": "EventSeverity",
+                                        "value": "critical"
+                                    },
+                                    "runAfter": {}
+                                }
+                            },
+                            "else": {
+                                "actions": {
+                                    "Condition_-_Set_Event_Severity": {
+                                        "type": "If",
+                                        "expression": {
+                                            "or": [
+                                                {
+                                                    "equals": [
+                                                        "@triggerBody()?['object']?['properties']?['severity']",
+                                                        "Medium"
+                                                    ]
+                                                },
+                                                {
+                                                    "equals": [
+                                                        "@triggerBody()?['object']?['properties']?['severity']",
+                                                        "Low"
+                                                    ]
+                                                }
+                                            ]
+                                        },
+                                        "actions": {
+                                            "Set_EventSeverity_-_Warning": {
+                                                "type": "SetVariable",
+                                                "inputs": {
+                                                    "name": "EventSeverity",
+                                                    "value": "warning"
+                                                },
+                                                "runAfter": {}
+                                            }
+                                        },
+                                        "else": {
+                                            "actions": {
+                                                "Set_EventSeverity_-_Info": {
+                                                    "type": "SetVariable",
+                                                    "inputs": {
+                                                        "name": "EventSeverity",
+                                                        "value": "info"
+                                                    },
+                                                    "runAfter": {}
+                                                }
+                                            }
+                                        },
+                                        "runAfter": {}
+                                    }
+                                }
+                            },
                             "runAfter": {
-                                "Condition_-_Check_Event_Severity": [
+                                "Condition_-_Check_For_Entities": [
                                     "Succeeded"
                                 ]
-                            },
+                            }
+                        },
+                        "Create_PagerDuty_Event": {
                             "type": "Http",
                             "inputs": {
+                                "uri": "https://events.pagerduty.com/v2/enqueue",
+                                "method": "POST",
+                                "headers": {
+                                    "Accept": "application/vnd.pagerduty+json;version=2",
+                                    "Content-Type": "application/json"
+                                },
                                 "body": {
                                     "client": "Microsoft Sentinel",
                                     "client_url": "@triggerBody()?['object']?['properties']?['incidentUrl']",
@@ -316,42 +421,27 @@
                                         "summary": "@triggerBody()?['object']?['properties']?['title']",
                                         "timestamp": "@triggerBody()?['object']?['properties']?['createdTimeUtc']"
                                     },
-                                    "routing_key": "[parameters('IntegrationKey')]"
+                                    "routing_key": "@{body('Get_secret')?['value']}"
                                 },
-                                "headers": {
-                                    "Accept": "application/vnd.pagerduty+json;version=2",
-                                    "Content-Type": "application/json"
-                                },
-                                "method": "POST",
-                                "uri": "https://events.pagerduty.com/v2/enqueue"
-                            }
-                        },
-                        "Initialize_Entities": {
+                                "retryPolicy": {
+                                    "type": "exponential",
+                                    "count": 3,
+                                    "interval": "PT10S",
+                                    "minimumInterval": "PT10S",
+                                    "maximumInterval": "PT1M"
+                                }
+                            },
                             "runAfter": {
-                                "Initialize_EventSeverity": [
+                                "Condition_-_Check_Event_Severity": [
                                     "Succeeded"
                                 ]
                             },
-                            "type": "InitializeVariable",
-                            "inputs": {
-                                "variables": [
-                                    {
-                                        "name": "Entities",
-                                        "type": "string"
-                                    }
-                                ]
-                            }
-                        },
-                        "Initialize_EventSeverity": {
-                            "runAfter": {},
-                            "type": "InitializeVariable",
-                            "inputs": {
-                                "variables": [
-                                    {
-                                        "name": "EventSeverity",
-                                        "type": "string"
-                                    }
-                                ]
+                            "runtimeConfiguration": {
+                                "secureData": {
+                                    "properties": [
+                                        "inputs"
+                                    ]
+                                }
                             }
                         }
                     },
@@ -361,12 +451,80 @@
                     "$connections": {
                         "value": {
                             "azuresentinel": {
-                                "connectionId": "[resourceId('Microsoft.Web/connections', variables('azuresentinel'))]",
-                                "connectionName": "[variables('azuresentinel')]",
-                                "id": "[concat('/subscriptions/', subscription().subscriptionId,'/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]"
+                                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/azuresentinel')]",
+                                "connectionId": "[resourceId('Microsoft.Web/connections', variables('sentinelConnectionName'))]",
+                                "connectionName": "[variables('sentinelConnectionName')]",
+                                "connectionProperties": {
+                                    "authentication": {
+                                        "type": "ManagedServiceIdentity"
+                                    }
+                                }
+                            },
+                            "keyvault": {
+                                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', resourceGroup().location, '/managedApis/keyvault')]",
+                                "connectionId": "[resourceId('Microsoft.Web/connections', variables('keyVaultConnectionName'))]",
+                                "connectionName": "[variables('keyVaultConnectionName')]",
+                                "connectionProperties": {
+                                    "authentication": {
+                                        "type": "ManagedServiceIdentity"
+                                    }
+                                }
                             }
                         }
                     }
+                }
+            }
+        },
+        {
+            "type": "Microsoft.Resources/deployments",
+            "apiVersion": "2021-04-01",
+            "name": "[variables('kvRoleAssignmentDeploymentName')]",
+            "resourceGroup": "[parameters('KeyVaultResourceGroup')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Logic/workflows', parameters('PlaybookName'))]"
+            ],
+            "properties": {
+                "mode": "Incremental",
+                "expressionEvaluationOptions": {
+                    "scope": "inner"
+                },
+                "parameters": {
+                    "KeyVaultName": {
+                        "value": "[parameters('KeyVaultName')]"
+                    },
+                    "PrincipalId": {
+                        "value": "[reference(resourceId('Microsoft.Logic/workflows', parameters('PlaybookName')), '2019-05-01', 'Full').identity.principalId]"
+                    },
+                    "RoleDefinitionId": {
+                        "value": "[variables('keyVaultRoleDefinitionId')]"
+                    }
+                },
+                "template": {
+                    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                    "contentVersion": "1.0.0.0",
+                    "parameters": {
+                        "KeyVaultName": {
+                            "type": "string"
+                        },
+                        "PrincipalId": {
+                            "type": "string"
+                        },
+                        "RoleDefinitionId": {
+                            "type": "string"
+                        }
+                    },
+                    "resources": [
+                        {
+                            "type": "Microsoft.KeyVault/vaults/providers/roleAssignments",
+                            "apiVersion": "2022-04-01",
+                            "name": "[concat(parameters('KeyVaultName'), '/Microsoft.Authorization/', guid(resourceId('Microsoft.KeyVault/vaults', parameters('KeyVaultName')), parameters('PrincipalId'), parameters('RoleDefinitionId')))]",
+                            "properties": {
+                                "roleDefinitionId": "[parameters('RoleDefinitionId')]",
+                                "principalId": "[parameters('PrincipalId')]",
+                                "principalType": "ServicePrincipal"
+                            }
+                        }
+                    ]
                 }
             }
         }
